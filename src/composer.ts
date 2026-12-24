@@ -8,7 +8,7 @@ export class EmailComposer {
     msg.setSender(fromAddress);
     
     const recipients = Array.isArray(options.to) ? options.to : [options.to];
-    recipients.forEach(r => msg.setRecipient(r));
+    msg.setRecipients(recipients);
     
     msg.setSubject(options.subject);
 

@@ -13,7 +13,7 @@ import {
 } from 'nostr-tools/nip59';
 import { EmailParser } from './parser.js';
 import { EmailComposer } from './composer.js';
-import { buildEmailRumor } from './email-rumor.js';
+import { buildEmailRumor, type EmailRecipient, type EmailRumor } from './email-rumor.js';
 import { Email, SendEmailOptions } from './types.js';
 import { encryptAESGCM, decryptAESGCM, createBlossomClient } from './blossom.js';
 import { resolveNostrPubkey } from './address.js';
@@ -144,8 +144,9 @@ export class NostrMailClient {
   }
 
   /**
-   * Send an email to a Nostr user or an email address.
-   * An email address is reached through the bridge of the `from` domain.
+   * Send an email to Nostr users and email addresses.
+   * Email addresses are reached through the bridge of the `from` domain.
+   * Nothing is sent when one of the recipients cannot be resolved.
    */
   async sendEmail(options: SendEmailOptions): Promise<void> {
     await this.ensureRelays();
@@ -154,14 +155,18 @@ export class NostrMailClient {
     // Use provided MIME or compose a new one
     const mime = options.mime || this.composer.composeMime(options, fromAddress);
 
-    const recipient = await this.resolveRecipient(options.to, fromAddress);
+    const recipients = await this.resolveRecipients(options.to, fromAddress);
 
-    const emailEvent = buildEmailRumor({
-      options,
-      fromAddress,
-      recipient,
-      mime,
-    });
+    const createdAt = Math.floor(Date.now() / 1000);
+    const rumorFor = (...to: EmailRecipient[]) =>
+      buildEmailRumor({ options, fromAddress, recipients: to, mime, createdAt });
+
+    // The self copy lists every recipient, so it is the largest rumor.
+    const selfRumor = rumorFor(...recipients);
+    const outgoing = recipients.map(recipient => ({
+      pubkey: recipient.pubkey,
+      rumor: rumorFor(recipient),
+    }));
 
     // Handle large emails with Blossom storage.
     // NIP-44 (used in Gift Wraps) has a strict limit of 65535 bytes for the plaintext.
@@ -169,7 +174,7 @@ export class NostrMailClient {
     // encryption step expands the size (Base64 + Padding), the initial Rumor JSON must be
     // significantly smaller than 64KB. A 32KB threshold is safe.
     const encoder = new TextEncoder();
-    const jsonBytes = encoder.encode(JSON.stringify(emailEvent)).length;
+    const jsonBytes = encoder.encode(JSON.stringify(selfRumor)).length;
 
     if (jsonBytes >= BLOSSOM_THRESHOLD) {
       const blossomServers = await this.getBlossomServersForPubkey(this.pubkey);
@@ -194,34 +199,43 @@ export class NostrMailClient {
           throw new Error(`Failed to upload email to any Blossom server. Errors: ${uploadErrors.join(', ')}`);
         }
 
-        emailEvent.content = '';
-        emailEvent.tags.push(['encryption-algorithm', 'aes-gcm']);
-        emailEvent.tags.push(['decryption-key', key]);
-        emailEvent.tags.push(['decryption-nonce', nonce]);
-        emailEvent.tags.push(['x', hash]);
+        for (const rumor of [selfRumor, ...outgoing.map(o => o.rumor)]) {
+          rumor.content = '';
+          rumor.tags.push(['encryption-algorithm', 'aes-gcm']);
+          rumor.tags.push(['decryption-key', key]);
+          rumor.tags.push(['decryption-nonce', nonce]);
+          rumor.tags.push(['x', hash]);
+        }
       }
     }
-
-    // Gift wrap for privacy (NIP-59)
-    const wrappedEvent = wrapEvent(emailEvent as any, this.secretKey, recipient.pubkey);
-
-    // MAXIMIZE DELIVERABILITY: Discover recipient relays
-    const targetRelays = await this.getRecipientRelays(Array.isArray(options.to) ? options.to[0] : options.to, fromAddress);
-
-    const publishPromises = [
-      ...this.pool.publish(targetRelays, wrappedEvent, this.getAuthParams())
-    ];
 
     // Also send a copy to ourselves if enabled (Sent folder / local copy)
     // Default to true as per NIP-17 usage
     const shouldCopy = options.selfCopy !== false;
-    if (shouldCopy) {
-      const selfWrappedEvent = wrapEvent(emailEvent as any, this.secretKey, this.pubkey);
-      publishPromises.push(...this.pool.publish(this.relays, selfWrappedEvent, this.getAuthParams()));
+
+    const deliveries = outgoing.map(async ({ pubkey, rumor }) => {
+      // MAXIMIZE DELIVERABILITY: Discover recipient relays
+      const relays = await this.getRecipientRelays(pubkey);
+      if (shouldCopy && pubkey === this.pubkey) {
+        await this.publishGiftWrap(selfRumor, pubkey, [...relays, ...this.relays]);
+      } else {
+        await this.publishGiftWrap(rumor, pubkey, relays);
+      }
+    });
+    if (shouldCopy && !recipients.some(r => r.pubkey === this.pubkey)) {
+      deliveries.push(this.publishGiftWrap(selfRumor, this.pubkey, this.relays));
     }
 
-    // Wait for all to finish, ignoring individual relay errors (like rate-limiting)
-    await Promise.allSettled(publishPromises);
+    await Promise.all(deliveries);
+  }
+
+  /**
+   * Gift wrap a rumor for privacy (NIP-59) and publish it.
+   * Ignores individual relay errors (like rate-limiting).
+   */
+  private async publishGiftWrap(rumor: EmailRumor, pubkey: string, relays: string[]): Promise<void> {
+    const wrappedEvent = wrapEvent(rumor, this.secretKey, pubkey);
+    await Promise.allSettled(this.pool.publish(relays, wrappedEvent, this.getAuthParams()));
   }
 
   /**
@@ -237,7 +251,7 @@ export class NostrMailClient {
   async getRecipientRelays(to: string, from: string = this.defaultFromAddress()): Promise<string[]> {
     await this.ensureRelays();
 
-    const recipient = await this.resolveRecipient(to, from);
+    const [recipient] = await this.resolveRecipients(to, from);
 
     let nip65ReadRelays: string[] = [];
     let nip65WriteRelays: string[] = [];
@@ -584,32 +598,45 @@ export class NostrMailClient {
   }
 
   /**
-   * Resolve a recipient (npub, hex pubkey, or email address).
-   * An email address resolves to the bridge of the sender, `_smtp@<from domain>`.
+   * Resolve recipients (npub, hex pubkey, or email address) into the pubkeys to gift wrap to.
+   * Email addresses share a single entry: the bridge of the sender, `_smtp@<from domain>`.
    */
-  private async resolveRecipient(to: string | string[], fromAddress: string): Promise<{ pubkey: string, isBridge: boolean }> {
-    const firstRecipient = Array.isArray(to) ? to[0] : to;
+  private async resolveRecipients(to: string | string[], fromAddress: string): Promise<EmailRecipient[]> {
+    const nostrPubkeys = new Set<string>();
+    const rcptTo = new Set<string>();
 
-    // 1. Direct Nostr address (hex, npub, base36, or local part of an email)
-    const pubkey = resolveNostrPubkey(firstRecipient);
-    if (pubkey) {
-      return { pubkey, isBridge: false };
+    for (const address of Array.isArray(to) ? to : [to]) {
+      // Direct Nostr address (hex, npub, base36, or local part of an email)
+      const pubkey = resolveNostrPubkey(address);
+      if (pubkey) {
+        nostrPubkeys.add(pubkey);
+      } else if (address.includes('@') && !address.endsWith('@nostr')) {
+        rcptTo.add(address);
+      } else {
+        throw new Error(`Could not resolve recipient: ${address}`);
+      }
     }
 
-    // 2. Email address (needs bridge)
-    if (firstRecipient.includes('@') && !firstRecipient.endsWith('@nostr')) {
+    const recipients: EmailRecipient[] = Array.from(nostrPubkeys, pubkey => ({ pubkey }));
+
+    if (rcptTo.size > 0) {
+      const addresses = Array.from(rcptTo);
       const bridgeAddress = `_smtp@${fromAddress.split('@')[1]}`;
       const bridgeProfile = await nip05.queryProfile(bridgeAddress);
       if (!bridgeProfile || !bridgeProfile.pubkey) {
         throw new Error(
-          `Cannot send to ${firstRecipient}: no bridge found at ${bridgeAddress}. ` +
+          `Cannot send to ${addresses.join(', ')}: no bridge found at ${bridgeAddress}. ` +
           'Set `from` to an address whose domain runs a bridge.'
         );
       }
-      return { pubkey: bridgeProfile.pubkey, isBridge: true };
+      recipients.push({ pubkey: bridgeProfile.pubkey, rcptTo: addresses });
     }
 
-    throw new Error(`Could not resolve recipient: ${firstRecipient}`);
+    if (recipients.length === 0) {
+      throw new Error('No recipients provided');
+    }
+
+    return recipients;
   }
 
   async close() {

@@ -4,7 +4,7 @@ import { buildEmailRumor } from '../src/email-rumor.js';
 describe('buildEmailRumor', () => {
   const baseInput = {
     fromAddress: 'npub1sender...@nostr',
-    recipient: { pubkey: 'recipient-pubkey', isBridge: false },
+    recipients: [{ pubkey: 'recipient-pubkey' }],
     mime: 'Subject: test\r\n\r\nbody',
   };
 
@@ -56,7 +56,7 @@ describe('buildEmailRumor', () => {
   it('adds mail-from + rcpt-to when the recipient is a bridge (outbound)', () => {
     const rumor = buildEmailRumor({
       ...baseInput,
-      recipient: { pubkey: 'bridge-pubkey', isBridge: true },
+      recipients: [{ pubkey: 'bridge-pubkey', rcptTo: ['bob@example.com'] }],
       options: { to: 'bob@example.com', subject: 'hello' },
     });
 
@@ -67,7 +67,9 @@ describe('buildEmailRumor', () => {
   it('emits one rcpt-to per recipient for outbound multi-recipient', () => {
     const rumor = buildEmailRumor({
       ...baseInput,
-      recipient: { pubkey: 'bridge-pubkey', isBridge: true },
+      recipients: [
+        { pubkey: 'bridge-pubkey', rcptTo: ['bob@example.com', 'carol@example.com'] },
+      ],
       options: {
         to: ['bob@example.com', 'carol@example.com'],
         subject: 'hello',

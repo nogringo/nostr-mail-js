@@ -54,6 +54,17 @@ await client.sendEmail({
 });
 ```
 
+`to` also takes a list, which can mix Nostr users and ordinary addresses. Each Nostr user gets their own gift wrap, and the bridge gets one for all the ordinary addresses. Nothing is sent if one of the recipients cannot be resolved.
+
+```javascript
+await client.sendEmail({
+  from: 'alice@bridge.com',
+  to: ['npub1...', 'bob@example.com', 'carol@example.com'],
+  subject: 'Hello everyone',
+  text: 'Hey all!'
+});
+```
+
 ### Receive & List Emails
 
 ```javascript

@@ -41,7 +41,7 @@ export interface SendEmailOptions {
    * header.
    */
   from?: string;
-  to: string | string[]; // npub or email address
+  to: string | string[]; // npubs and email addresses, mixed freely
   subject: string;
   text?: string;
   html?: string;
