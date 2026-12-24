@@ -6,7 +6,7 @@ A JavaScript library for Nostr-based email.
 
 - **Send Emails**: Send to Nostr users (`npub`) or legacy email addresses (via bridge).
 - **Receive Emails**: Real-time listening for incoming emails or full inbox listing.
-- **Large Attachments**: Automatically handles emails > 60KB using **Blossom** storage (encrypted with AES-GCM).
+- **Large Attachments**: Automatically handles emails of 32 KB or more using **Blossom** storage (encrypted with AES-GCM).
 - **Labels & Folders**: Organize emails using NIP-32 labels (Inbox, Trash, Starred, etc.).
 - **Cross-Platform**: Works in Node.js and the browser.
 
@@ -21,7 +21,7 @@ npm install nostr-mail
 ### Initialize Client
 
 ```javascript
-import { NostrMailClient } from 'nostr-mail-js';
+import { NostrMailClient } from 'nostr-mail';
 import { generateSecretKey } from 'nostr-tools/pure';
 
 const secretKey = generateSecretKey();
