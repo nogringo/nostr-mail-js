@@ -1,7 +1,6 @@
 export const BOOTSTRAP_RELAYS = [
   'wss://purplepag.es',
-  'wss://relay.damus.io',
-  'wss://nos.lol'
+  'wss://relay.damus.io'
 ];
 
 export const DEFAULT_RELAYS = [
