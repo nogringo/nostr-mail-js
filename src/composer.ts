@@ -1,4 +1,6 @@
 import { createMimeMessage } from 'mimetext';
+import * as nip19 from 'nostr-tools/nip19';
+import { resolveNostrPubkey } from './address.js';
 import { SendEmailOptions } from './types.js';
 
 export class EmailComposer {
@@ -8,7 +10,7 @@ export class EmailComposer {
     msg.setSender(fromAddress);
     
     const recipients = Array.isArray(options.to) ? options.to : [options.to];
-    msg.setRecipients(recipients);
+    msg.setRecipients(recipients.map(r => this.toMailAddress(r)));
     
     msg.setSubject(options.subject);
 
@@ -37,5 +39,11 @@ export class EmailComposer {
     }
 
     return msg.asRaw();
+  }
+
+  /** Give a bare pubkey (npub, hex or base36) the domain that a mail address needs. */
+  private toMailAddress(recipient: string): string {
+    const pubkey = recipient.includes('@') ? null : resolveNostrPubkey(recipient);
+    return pubkey ? `${nip19.npubEncode(pubkey)}@nostr` : recipient;
   }
 }

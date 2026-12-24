@@ -47,14 +47,16 @@ describe('Nostr Mail E2E - Several recipients', () => {
 
   it('delivers to every nostr recipient, all named in the To header', async () => {
     const { alice, bob } = users;
-    const to = [`${alice.npub}@nostr`, `${bob.npub}@nostr`];
 
-    await clients.sender.sendEmail({ to, subject: 'Hi', text: 'Hi' });
+    await clients.sender.sendEmail({ to: [alice.npub, bob.npub], subject: 'Hi', text: 'Hi' });
 
     for (const name of ['alice', 'bob'] as const) {
       const emails = await clients[name].listEmails();
       expect(emails).toHaveLength(1);
-      expect(emails[0].to).toEqual(to.map((address) => ({ address })));
+      expect(emails[0].to).toEqual([
+        { address: `${alice.npub}@nostr` },
+        { address: `${bob.npub}@nostr` },
+      ]);
       expect(tagValues(emails[0], 'p')).toEqual([users[name].pubkey]);
     }
 
