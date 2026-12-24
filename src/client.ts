@@ -139,17 +139,22 @@ export class NostrMailClient {
     this.relaysInitialized = true;
   }
 
+  private defaultFromAddress(): string {
+    return `${nip19.npubEncode(this.pubkey)}@nostr`;
+  }
+
   /**
    * Send an email to a Nostr user or an email address.
+   * An email address is reached through the bridge of the `from` domain.
    */
   async sendEmail(options: SendEmailOptions): Promise<void> {
     await this.ensureRelays();
-    const fromAddress = `${nip19.npubEncode(this.pubkey)}@nostr`;
+    const fromAddress = options.from ?? this.defaultFromAddress();
 
     // Use provided MIME or compose a new one
     const mime = options.mime || this.composer.composeMime(options, fromAddress);
 
-    const recipient = await this.resolveRecipient(options.to);
+    const recipient = await this.resolveRecipient(options.to, fromAddress);
 
     const emailEvent = buildEmailRumor({
       options,
@@ -201,7 +206,7 @@ export class NostrMailClient {
     const wrappedEvent = wrapEvent(emailEvent as any, this.secretKey, recipient.pubkey);
 
     // MAXIMIZE DELIVERABILITY: Discover recipient relays
-    const targetRelays = await this.getRecipientRelays(Array.isArray(options.to) ? options.to[0] : options.to);
+    const targetRelays = await this.getRecipientRelays(Array.isArray(options.to) ? options.to[0] : options.to, fromAddress);
 
     const publishPromises = [
       ...this.pool.publish(targetRelays, wrappedEvent, this.getAuthParams())
@@ -226,11 +231,13 @@ export class NostrMailClient {
    * 2. NIP-65 Relays (Kind 10002) - filtered for read
    * 3. Default DM relays
    * 4. Default relays
+   *
+   * For an email address, these are the relays of the bridge of the `from` domain.
    */
-  async getRecipientRelays(to: string): Promise<string[]> {
+  async getRecipientRelays(to: string, from: string = this.defaultFromAddress()): Promise<string[]> {
     await this.ensureRelays();
 
-    const recipient = await this.resolveRecipient(to);
+    const recipient = await this.resolveRecipient(to, from);
 
     let nip65ReadRelays: string[] = [];
     let nip65WriteRelays: string[] = [];
@@ -577,9 +584,10 @@ export class NostrMailClient {
   }
 
   /**
-   * Resolve a recipient (npub, hex pubkey, or email bridge).
+   * Resolve a recipient (npub, hex pubkey, or email address).
+   * An email address resolves to the bridge of the sender, `_smtp@<from domain>`.
    */
-  private async resolveRecipient(to: string | string[]): Promise<{ pubkey: string, isBridge: boolean }> {
+  private async resolveRecipient(to: string | string[], fromAddress: string): Promise<{ pubkey: string, isBridge: boolean }> {
     const firstRecipient = Array.isArray(to) ? to[0] : to;
 
     // 1. Direct Nostr address (hex, npub, base36, or local part of an email)
@@ -590,10 +598,13 @@ export class NostrMailClient {
 
     // 2. Email address (needs bridge)
     if (firstRecipient.includes('@') && !firstRecipient.endsWith('@nostr')) {
-      const domain = firstRecipient.split('@')[1];
-      const bridgeProfile = await nip05.queryProfile(`_smtp@${domain}`);
+      const bridgeAddress = `_smtp@${fromAddress.split('@')[1]}`;
+      const bridgeProfile = await nip05.queryProfile(bridgeAddress);
       if (!bridgeProfile || !bridgeProfile.pubkey) {
-        throw new Error(`Could not resolve bridge for domain ${domain}`);
+        throw new Error(
+          `Cannot send to ${firstRecipient}: no bridge found at ${bridgeAddress}. ` +
+          'Set `from` to an address whose domain runs a bridge.'
+        );
       }
       return { pubkey: bridgeProfile.pubkey, isBridge: true };
     }

@@ -35,11 +35,22 @@ By default, `sendEmail` sends a copy to yourself so it appears in your "Sent" or
 
 ```javascript
 await client.sendEmail({
-  to: 'npub1...', // or 'bob@example.com'
+  to: 'npub1...',
   subject: 'Hello from Nostr',
   text: 'Hey! This is a private email sent over Nostr.',
   html: '<b>Hey!</b> This is a private email sent over Nostr.',
   selfCopy: true // Optional, defaults to true
+});
+```
+
+To reach an ordinary email address, set `from` to your address on a domain that runs a bridge. The bridge is looked up at `_smtp@<from domain>` with NIP-05, and relays the email over SMTP.
+
+```javascript
+await client.sendEmail({
+  from: 'alice@bridge.com', // defaults to '<your npub>@nostr', which has no bridge
+  to: 'bob@example.com',
+  subject: 'Hello from Nostr',
+  text: 'Hey Bob!'
 });
 ```
 

@@ -33,6 +33,14 @@ export interface Attachment {
 }
 
 export interface SendEmailOptions {
+  /**
+   * Sender address, without a display name. Defaults to `<npub>@nostr`.
+   *
+   * Required to send to an ordinary email address: the email goes through the
+   * bridge of this address's domain. With `mime`, use the address of its From
+   * header.
+   */
+  from?: string;
   to: string | string[]; // npub or email address
   subject: string;
   text?: string;

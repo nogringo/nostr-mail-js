@@ -16,7 +16,7 @@ export interface EmailRumor {
 
 export interface BuildEmailRumorInput {
   options: SendEmailOptions;
-  /** `<sender_npub>@nostr` — what goes in the `from` tag. */
+  /** Goes in the `from` tag, and in `mail-from` when sending through a bridge. */
   fromAddress: string;
   recipient: { pubkey: string; isBridge: boolean };
   /** Raw RFC 2822 MIME, inline. */
@@ -31,7 +31,7 @@ export interface BuildEmailRumorInput {
  *   (e.g. an inbound-bridge handing an SMTP email to a nostr user).
  *   Add `mail-from` with the legacy address; do NOT add `rcpt-to`.
  * - `options.mailFrom` unset and `recipient.isBridge`: outbound nostr →
- *   SMTP. Add `mail-from` (sender's bridge identity) and one `rcpt-to`
+ *   SMTP. Add `mail-from` (the From address) and one `rcpt-to`
  *   per legacy recipient.
  * - Otherwise: direct nostr-to-nostr, no bridge tags.
  */
