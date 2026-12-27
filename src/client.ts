@@ -8,6 +8,7 @@ import { normalizeURL } from 'nostr-tools/utils';
 import * as nip19 from 'nostr-tools/nip19';
 import * as nip05 from 'nostr-tools/nip05';
 import {
+  createRumor,
   wrapEvent,
   unwrapEvent,
 } from 'nostr-tools/nip59';
@@ -168,13 +169,9 @@ export class NostrMailClient {
       rumor: rumorFor(recipient),
     }));
 
-    // Handle large emails with Blossom storage.
-    // NIP-44 (used in Gift Wraps) has a strict limit of 65535 bytes for the plaintext.
-    // Because NIP-59 uses double wrapping (Rumor -> Seal -> Gift Wrap), and each
-    // encryption step expands the size (Base64 + Padding), the initial Rumor JSON must be
-    // significantly smaller than 64KB. A 32KB threshold is safe.
+    // Measured with the `id` and `pubkey` that wrapEvent adds before encrypting.
     const encoder = new TextEncoder();
-    const jsonBytes = encoder.encode(JSON.stringify(selfRumor)).length;
+    const jsonBytes = encoder.encode(JSON.stringify(createRumor(selfRumor, this.secretKey))).length;
 
     if (jsonBytes >= BLOSSOM_THRESHOLD) {
       const blossomServers = await this.getBlossomServersForPubkey(this.pubkey);

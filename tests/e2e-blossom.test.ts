@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { createRumor, unwrapEvent } from 'nostr-tools/nip59';
 import { NostrMailClient } from '../src/client.js';
+import { BLOSSOM_THRESHOLD } from '../src/constants.js';
+import { buildEmailRumor } from '../src/email-rumor.js';
 import { startLocalRelay } from './local-relay.js';
 import { startLocalBlossom } from './local-blossom.js';
 import { createLocalUser } from './local-user.js';
@@ -62,5 +65,41 @@ describe('Nostr Mail E2E - Large Email (Local Blossom)', () => {
       await blossom.stop();
     }
 
+  }, 10000);
+
+  it.each([
+    { rumorSize: BLOSSOM_THRESHOLD - 1, inline: true },
+    { rumorSize: BLOSSOM_THRESHOLD, inline: false },
+  ])('should publish a gift wrap that relays accept for a rumor of $rumorSize bytes', async ({ rumorSize, inline }) => {
+    const strfryMaxEventSize = 65536;
+    const jsonSize = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+    const relay = await startLocalRelay();
+    const blossom = await startLocalBlossom();
+    const senderUser = createLocalUser(relay, blossom);
+    const recipientUser = createLocalUser(relay, blossom);
+    const sender = new NostrMailClient(senderUser.secretKey, senderUser.clientOptions);
+
+    try {
+      const options = { to: recipientUser.npub, subject: 'Threshold', text: '', selfCopy: false };
+      const emptyRumor = createRumor(buildEmailRumor({
+        options,
+        fromAddress: `${senderUser.npub}@nostr`,
+        recipients: [{ pubkey: recipientUser.pubkey }],
+        mime: '',
+      }), senderUser.secretKey);
+      const mime = 'A'.repeat(rumorSize - jsonSize(emptyRumor));
+
+      await sender.sendEmail({ ...options, mime });
+
+      const wraps = relay.relay.getEvents().filter(e => e.kind === 1059);
+      expect(wraps).toHaveLength(1);
+      expect(jsonSize(wraps[0])).toBeLessThanOrEqual(strfryMaxEventSize);
+      expect(unwrapEvent(wraps[0], recipientUser.secretKey).content).toBe(inline ? mime : '');
+    } finally {
+      await sender.close();
+      await relay.stop();
+      await blossom.stop();
+    }
   }, 10000);
 });

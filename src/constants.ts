@@ -26,8 +26,9 @@ export const DEFAULT_BLOSSOM_SERVERS = [
 ];
 
 /**
- * Maximum size of the JSON-encoded email event (rumor) before switching to Blossom storage.
- * NIP-44 (used in Gift Wraps) has a limit of 65535 bytes for the plaintext.
- * We use 32KB to allow for NIP-59 double wrapping overhead and JSON escaping.
+ * Size in bytes from which the JSON-encoded email event (rumor) goes to Blossom storage.
+ * Relays commonly refuse events over 65536 bytes (strfry's default `maxEventSize`).
+ * NIP-44 pads in steps: a rumor of up to 28672 bytes gives a gift wrap of 55 KB,
+ * one more byte gives 66 KB.
  */
-export const BLOSSOM_THRESHOLD = 32768;
+export const BLOSSOM_THRESHOLD = 28672;
