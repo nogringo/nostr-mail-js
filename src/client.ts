@@ -16,6 +16,7 @@ import { EmailParser } from './parser.js';
 import { EmailComposer } from './composer.js';
 import { buildEmailRumor, type EmailRecipient, type EmailRumor } from './email-rumor.js';
 import { Email, SendEmailOptions } from './types.js';
+import { EmailDeliveryError, type DeliveryFailure, type RelayRefusal } from './errors.js';
 import { encryptAESGCM, decryptAESGCM, createBlossomClient } from './blossom.js';
 import { resolveNostrPubkey } from './address.js';
 import { BOOTSTRAP_RELAYS, DEFAULT_RELAYS, DEFAULT_BLOSSOM_SERVERS, DEFAULT_DM_RELAYS, BLOSSOM_THRESHOLD } from './constants.js';
@@ -148,6 +149,7 @@ export class NostrMailClient {
    * Send an email to Nostr users and email addresses.
    * Email addresses are reached through the bridge of the `from` domain.
    * Nothing is sent when one of the recipients cannot be resolved.
+   * Rejects with an EmailDeliveryError when no relay accepted the email for a recipient.
    */
   async sendEmail(options: SendEmailOptions): Promise<void> {
     await this.ensureRelays();
@@ -166,6 +168,7 @@ export class NostrMailClient {
     const selfRumor = rumorFor(...recipients);
     const outgoing = recipients.map(recipient => ({
       pubkey: recipient.pubkey,
+      to: recipient.rcptTo ?? [nip19.npubEncode(recipient.pubkey)],
       rumor: rumorFor(recipient),
     }));
 
@@ -210,29 +213,44 @@ export class NostrMailClient {
     // Default to true as per NIP-17 usage
     const shouldCopy = options.selfCopy !== false;
 
-    const deliveries = outgoing.map(async ({ pubkey, rumor }) => {
+    const failures: DeliveryFailure[] = [];
+    await Promise.all(outgoing.map(async ({ pubkey, to, rumor }) => {
       // MAXIMIZE DELIVERABILITY: Discover recipient relays
       const relays = await this.getRecipientRelays(pubkey);
-      if (shouldCopy && pubkey === this.pubkey) {
-        await this.publishGiftWrap(selfRumor, pubkey, [...relays, ...this.relays]);
-      } else {
-        await this.publishGiftWrap(rumor, pubkey, relays);
-      }
-    });
-    if (shouldCopy && !recipients.some(r => r.pubkey === this.pubkey)) {
-      deliveries.push(this.publishGiftWrap(selfRumor, this.pubkey, this.relays));
+      const { accepted, refusals } = shouldCopy && pubkey === this.pubkey
+        ? await this.publishGiftWrap(selfRumor, pubkey, [...relays, ...this.relays])
+        : await this.publishGiftWrap(rumor, pubkey, relays);
+      if (!accepted) failures.push({ to, refusals });
+    }));
+
+    // Sent last, so that an email nobody got does not show up as sent.
+    const delivered = failures.length < outgoing.length;
+    if (shouldCopy && delivered && !recipients.some(r => r.pubkey === this.pubkey)) {
+      await this.publishGiftWrap(selfRumor, this.pubkey, this.relays);
     }
 
-    await Promise.all(deliveries);
+    if (failures.length > 0) {
+      throw new EmailDeliveryError(failures);
+    }
   }
 
   /**
    * Gift wrap a rumor for privacy (NIP-59) and publish it.
-   * Ignores individual relay errors (like rate-limiting).
+   * One relay is enough for it to be accepted.
    */
-  private async publishGiftWrap(rumor: EmailRumor, pubkey: string, relays: string[]): Promise<void> {
+  private async publishGiftWrap(
+    rumor: EmailRumor,
+    pubkey: string,
+    relays: string[],
+  ): Promise<{ accepted: boolean; refusals: RelayRefusal[] }> {
     const wrappedEvent = wrapEvent(rumor, this.secretKey, pubkey);
-    await Promise.allSettled(this.pool.publish(relays, wrappedEvent, this.getAuthParams()));
+    const urls = Array.from(new Set(relays.map(normalizeURL)));
+    const results = await Promise.allSettled(this.pool.publish(urls, wrappedEvent, this.getAuthParams()));
+    const refusals = results.flatMap((result, i) => {
+      const reason = refusalReason(result);
+      return reason === undefined ? [] : [{ url: urls[i], reason }];
+    });
+    return { accepted: refusals.length < urls.length, refusals };
   }
 
   /**
@@ -643,4 +661,13 @@ export class NostrMailClient {
       console.error(`Error destroying pool in NostrMailClient.close (ignored): ${err}`);
     }
   }
+}
+
+function refusalReason(result: PromiseSettledResult<string>): string | undefined {
+  if (result.status === 'rejected') {
+    return result.reason instanceof Error ? result.reason.message : String(result.reason);
+  }
+  // nostr-tools 2.23 resolves, instead of rejecting, when it cannot connect.
+  const answer = String(result.value);
+  return answer.startsWith('connection failure: ') ? answer : undefined;
 }

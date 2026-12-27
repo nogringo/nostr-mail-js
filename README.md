@@ -65,6 +65,21 @@ await client.sendEmail({
 });
 ```
 
+`sendEmail` rejects with an `EmailDeliveryError` when no relay accepted the email for a recipient. The other recipients did get it, so resend to the ones in `failures` only. If nobody got it, no copy is sent to yourself. A failed copy to yourself does not reject.
+
+```javascript
+import { EmailDeliveryError } from 'nostr-mail';
+
+try {
+  await client.sendEmail(email);
+} catch (error) {
+  if (!(error instanceof EmailDeliveryError)) throw error;
+  for (const { to, refusals } of error.failures) {
+    console.error(to, refusals); // ['npub1...'], [{ url: 'wss://...', reason: 'blocked: ...' }]
+  }
+}
+```
+
 ### Receive & List Emails
 
 ```javascript
