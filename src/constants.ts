@@ -13,7 +13,7 @@ export const DEFAULT_RELAYS = [
 ];
 
 export const DEFAULT_DM_RELAYS = [
-  'wss://auth.nostr1.com',
+  'wss://relay.nostrcheck.me',
   'wss://nostr-01.uid.ovh',
   'wss://nostr-02.uid.ovh',
 ];
