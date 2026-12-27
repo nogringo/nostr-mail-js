@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useFetchImplementation } from 'nostr-tools/nip05';
 import * as nip19 from 'nostr-tools/nip19';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { NostrMailClient, type NostrMailClientOptions } from '../src/client.js';
-import { EmailDeliveryError } from '../src/errors.js';
+import { EmailDeliveryError, PublishError } from '../src/errors.js';
+import type { Email } from '../src/types.js';
+import { startLocalBlossom, type LocalBlossom } from './local-blossom.js';
 import { startLocalRelay, type LocalRelay } from './local-relay.js';
 import { createLocalUser, type LocalUser } from './local-user.js';
 import { REFUSAL, startRefusingRelay, type RefusingRelay } from './refusing-relay.js';
@@ -111,5 +113,80 @@ describe('Nostr Mail E2E - Relays that refuse the email', () => {
 
     const wraps = relay.relay.getEvents().filter((e) => e.kind === 1059);
     expect(wraps.map((e) => e.tags)).toEqual([[['p', alice.pubkey]]]);
+  });
+});
+
+describe('Nostr Mail E2E - Relays that refuse a label or a deletion', () => {
+  let relay: LocalRelay;
+  let blossom: LocalBlossom;
+  let refusing: RefusingRelay;
+  let user: LocalUser;
+  let email: Email;
+  let clients: NostrMailClient[];
+
+  const clientOn = (...relays: string[]) => {
+    const client = new NostrMailClient(user.secretKey, user.clientOptions);
+    relays.forEach((url) => client.addRelay(url));
+    clients.push(client);
+    return client;
+  };
+
+  const blobDeletions = (fetchSpy: { mock: { calls: Parameters<typeof fetch>[] } }) =>
+    fetchSpy.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([url]) => String(url));
+
+  beforeEach(async () => {
+    clients = [];
+    relay = await startLocalRelay();
+    blossom = await startLocalBlossom();
+    refusing = await startRefusingRelay();
+    user = createLocalUser(relay, blossom);
+
+    const client = clientOn(relay.url);
+    await client.sendEmail({ to: user.npub, subject: 'Large', text: 'A'.repeat(40 * 1024) });
+    [email] = await client.listEmails();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await Promise.all(clients.map((c) => c.close()));
+    await relay.stop();
+    await blossom.stop();
+    await refusing.stop();
+  });
+
+  it.each<[string, string, (client: NostrMailClient) => Promise<void>]>([
+    ['addLabel', 'the label', (client) => client.addLabel(email.id, 'state:read')],
+    ['deleteEmail', 'the deletion', (client) => client.deleteEmail(email)],
+    ['deleteEvent', 'the deletion', (client) => client.deleteEvent(email.giftWrapId!, '', 1059)],
+  ])('%s rejects with the reason of each relay', async (_, subject, call) => {
+    const error = await call(clientOn(refusing.url, DEAD_RELAY)).then(() => undefined, (e) => e);
+
+    expect(error).toBeInstanceOf(PublishError);
+    expect(error.refusals).toEqual([
+      { url: refusing.url, reason: REFUSAL },
+      { url: DEAD_RELAY, reason: expect.stringMatching(/^connection failure: /) },
+    ]);
+    expect(error.message).toContain(`No relay accepted ${subject}: ${refusing.url} (${REFUSAL})`);
+  });
+
+  it('resolves when one relay accepts', async () => {
+    const client = clientOn(refusing.url, DEAD_RELAY, relay.url);
+
+    await client.addLabel(email.id, 'folder:done');
+    expect((await client.listEmails())[0].folder).toBe('done');
+
+    await client.deleteEvent(email.giftWrapId!, '', 1059);
+    expect(await client.listEmails()).toEqual([]);
+  });
+
+  it('deletes the blob only once a relay accepted the deletion', async () => {
+    const hash = email.event.tags.find((t) => t[0] === 'x')![1];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(clientOn(refusing.url).deleteEmail(email)).rejects.toThrow(PublishError);
+    expect(blobDeletions(fetchSpy)).toEqual([]);
+
+    await clientOn(relay.url).deleteEmail(email);
+    expect(blobDeletions(fetchSpy)).toEqual([expect.stringContaining(hash)]);
   });
 });

@@ -117,3 +117,5 @@ Deletes the email from relays, removes all associated labels, and cleans up Blos
 ```javascript
 await client.deleteEmail(email, 'Reason for deletion');
 ```
+
+`addLabel`, `deleteEmail` and `deleteEvent` reject with a `PublishError` when no relay accepted the event. Its `refusals` give the reason of each relay. The Blossom blob is deleted only once a relay accepted the deletion.

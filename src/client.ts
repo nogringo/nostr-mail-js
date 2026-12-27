@@ -3,6 +3,7 @@ import {
   getPublicKey,
 } from 'nostr-tools/pure';
 import { SimplePool, useWebSocketImplementation } from 'nostr-tools/pool';
+import type { NostrEvent } from 'nostr-tools/core';
 import { Filter } from 'nostr-tools/filter';
 import { normalizeURL } from 'nostr-tools/utils';
 import * as nip19 from 'nostr-tools/nip19';
@@ -16,7 +17,7 @@ import { EmailParser } from './parser.js';
 import { EmailComposer } from './composer.js';
 import { buildEmailRumor, type EmailRecipient, type EmailRumor } from './email-rumor.js';
 import { Email, SendEmailOptions } from './types.js';
-import { EmailDeliveryError, type DeliveryFailure, type RelayRefusal } from './errors.js';
+import { EmailDeliveryError, PublishError, type DeliveryFailure, type RelayRefusal } from './errors.js';
 import { encryptAESGCM, decryptAESGCM, createBlossomClient } from './blossom.js';
 import { resolveNostrPubkey } from './address.js';
 import { BOOTSTRAP_RELAYS, DEFAULT_RELAYS, DEFAULT_BLOSSOM_SERVERS, DEFAULT_DM_RELAYS, BLOSSOM_THRESHOLD } from './constants.js';
@@ -236,21 +237,30 @@ export class NostrMailClient {
 
   /**
    * Gift wrap a rumor for privacy (NIP-59) and publish it.
-   * One relay is enough for it to be accepted.
    */
-  private async publishGiftWrap(
-    rumor: EmailRumor,
-    pubkey: string,
+  private publishGiftWrap(rumor: EmailRumor, pubkey: string, relays: string[]) {
+    return this.publish(wrapEvent(rumor, this.secretKey, pubkey), relays);
+  }
+
+  /**
+   * Publish an event. One relay is enough for it to be accepted.
+   */
+  private async publish(
+    event: NostrEvent,
     relays: string[],
   ): Promise<{ accepted: boolean; refusals: RelayRefusal[] }> {
-    const wrappedEvent = wrapEvent(rumor, this.secretKey, pubkey);
     const urls = Array.from(new Set(relays.map(normalizeURL)));
-    const results = await Promise.allSettled(this.pool.publish(urls, wrappedEvent, this.getAuthParams()));
+    const results = await Promise.allSettled(this.pool.publish(urls, event, this.getAuthParams()));
     const refusals = results.flatMap((result, i) => {
       const reason = refusalReason(result);
       return reason === undefined ? [] : [{ url: urls[i], reason }];
     });
     return { accepted: refusals.length < urls.length, refusals };
+  }
+
+  private async publishToOwnRelays(event: NostrEvent, subject: string): Promise<void> {
+    const { accepted, refusals } = await this.publish(event, this.relays);
+    if (!accepted) throw new PublishError(subject, refusals);
   }
 
   /**
@@ -506,6 +516,7 @@ export class NostrMailClient {
 
   /**
    * Add a label to an email (e.g., mark as read, move to folder).
+   * Rejects with a PublishError when no relay accepted it.
    */
   async addLabel(eventId: string, label: string): Promise<void> {
     await this.ensureRelays();
@@ -520,7 +531,7 @@ export class NostrMailClient {
       content: '',
     }, this.secretKey);
 
-    await Promise.allSettled(this.pool.publish(this.relays, labelEvent, this.getAuthParams()));
+    await this.publishToOwnRelays(labelEvent, 'the label');
   }
 
   /**
@@ -529,6 +540,8 @@ export class NostrMailClient {
    * 1. The email event itself (Gift Wrap or 1301)
    * 2. All associated labels (Kind 1985)
    * 3. The Blossom blob if it exists
+   *
+   * Rejects with a PublishError, and keeps the blob, when no relay accepted the deletion.
    */
   async deleteEmail(email: Email, reason: string = ''): Promise<void> {
     await this.ensureRelays();
@@ -570,15 +583,14 @@ export class NostrMailClient {
       content: reason,
     }, this.secretKey);
 
-    const relayPromises = this.pool.publish(this.relays, deletionEvent, this.getAuthParams());
+    await this.publishToOwnRelays(deletionEvent, 'the deletion');
 
     // 3. Perform Blossom deletion if needed
-    const blossomPromises: Promise<any>[] = [];
     const xTag = email.event.tags.find(t => t[0] === 'x');
     if (xTag) {
       const hash = xTag[1];
       const blossomServers = await this.getBlossomServersForPubkey(email.event.pubkey);
-      blossomPromises.push(...blossomServers.map(async (server) => {
+      await Promise.all(blossomServers.map(async (server) => {
         try {
           const blossom = createBlossomClient(server, this.secretKey);
           await blossom.delete(hash);
@@ -587,12 +599,11 @@ export class NostrMailClient {
         }
       }));
     }
-
-    await Promise.allSettled([...relayPromises, ...blossomPromises]);
   }
 
   /**
    * Delete an event (email or label) using Kind 5 deletion request.
+   * Rejects with a PublishError when no relay accepted it.
    */
   async deleteEvent(eventId: string, reason: string = '', kind?: number): Promise<void> {
     await this.ensureRelays();
@@ -609,7 +620,7 @@ export class NostrMailClient {
       content: reason,
     }, this.secretKey);
 
-    await Promise.allSettled(this.pool.publish(this.relays, deletionEvent, this.getAuthParams()));
+    await this.publishToOwnRelays(deletionEvent, 'the deletion');
   }
 
   /**

@@ -23,7 +23,22 @@ export class EmailDeliveryError extends Error {
   }
 }
 
+/** No relay accepted a label or a deletion. */
+export class PublishError extends Error {
+  readonly refusals: RelayRefusal[];
+
+  constructor(subject: string, refusals: RelayRefusal[]) {
+    super(describeRefusals(subject, refusals));
+    this.name = 'PublishError';
+    this.refusals = refusals;
+  }
+}
+
 function describeFailure({ to, refusals }: DeliveryFailure): string {
+  return describeRefusals(`the email for ${to.join(', ')}`, refusals);
+}
+
+function describeRefusals(subject: string, refusals: RelayRefusal[]): string {
   const reasons = refusals.map(({ url, reason }) => `${url} (${reason})`).join(', ');
-  return `No relay accepted the email for ${to.join(', ')}: ${reasons || 'no relay to publish to'}`;
+  return `No relay accepted ${subject}: ${reasons || 'no relay to publish to'}`;
 }
