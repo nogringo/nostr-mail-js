@@ -8,21 +8,18 @@ export const DEFAULT_RELAYS = [
   'wss://nostr-01.yakihonne.com',
   'wss://relay.damus.io',
   'wss://nostr-01.uid.ovh',
-  'wss://nostr-02.uid.ovh',
   'wss://relay.primal.net'
 ];
 
 export const DEFAULT_DM_RELAYS = [
   'wss://relay.nostrcheck.me',
   'wss://nostr-01.uid.ovh',
-  'wss://nostr-02.uid.ovh',
 ];
 
 export const DEFAULT_BLOSSOM_SERVERS = [
-  'https://blossom.yakihonne.com',
-  'https://blossom-01.uid.ovh',
-  'https://blossom-02.uid.ovh',
-  'https://blossom.primal.net',
+  'https://blossom.ditto.pub',
+  'https://blossom.nmail.li',
+  'https://nostr.download',
 ];
 
 /**
