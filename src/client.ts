@@ -675,10 +675,6 @@ export class NostrMailClient {
 }
 
 function refusalReason(result: PromiseSettledResult<string>): string | undefined {
-  if (result.status === 'rejected') {
-    return result.reason instanceof Error ? result.reason.message : String(result.reason);
-  }
-  // nostr-tools 2.23 resolves, instead of rejecting, when it cannot connect.
-  const answer = String(result.value);
-  return answer.startsWith('connection failure: ') ? answer : undefined;
+  if (result.status === 'fulfilled') return undefined;
+  return result.reason instanceof Error ? result.reason.message : String(result.reason);
 }
